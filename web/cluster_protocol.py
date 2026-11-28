@@ -232,6 +232,7 @@ class Exchange(Payload):
     participation_enabled: bool | None = None
     participation_result: ParticipationResult | None = None
     publisher_findings: list[PublisherFinding] | None = Field(default=None, max_length=100)
+    publisher_presets: list[PublisherFinding] | None = Field(default=None, max_length=100)
 
 
 class Analysis(Lease):

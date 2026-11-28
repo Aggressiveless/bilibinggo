@@ -3205,6 +3205,31 @@ html.sidebar-init-collapsed .system-btn {
   border-color: var(--border-soft);
 }
 
+.publisher-action {
+  position: relative;
+}
+
+.publisher-action-tip {
+  display: none;
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 4;
+  width: min(18rem, 72vw);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+  font-size: 0.85rem;
+}
+
+.publisher-action:hover .publisher-action-tip,
+.publisher-action:focus-within .publisher-action-tip {
+  display: block;
+}
+
 .watch-panel-head {
   display: flex;
   justify-content: space-between;

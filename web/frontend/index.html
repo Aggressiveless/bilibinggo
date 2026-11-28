@@ -725,7 +725,16 @@
                     <h2 class="section-title">活动发布UP主</h2>
                     <p class="section-desc">近期多次发布已核验抽奖活动的账号。移除前会核实最近 60 天的发布记录。</p>
                   </div>
-                  <button type="button" class="btn btn-secondary btn-pill" data-action="refresh_publishers">自动更新并搜索</button>
+                  <div class="action-row">
+                    <span class="publisher-action">
+                      <button type="button" class="btn btn-secondary btn-pill" data-action="refresh_publishers" aria-describedby="publisher-refresh-tip">发布调查与活动搜索</button>
+                      <span class="publisher-action-tip" id="publisher-refresh-tip" role="tooltip">对当前up主列表进行活动发布情况调查并进行相对应的处理（超60天没发活动的直接送机票），同时主动从up主列表中对活动进行补充搜索并添加（看看有没有人偷偷发活动^w^)</span>
+                    </span>
+                    <span class="publisher-action">
+                      <button type="button" class="btn btn-secondary btn-pill" data-action="preset_publishers" aria-describedby="publisher-preset-tip">预设up主</button>
+                      <span class="publisher-action-tip" id="publisher-preset-tip" role="tooltip">按主动检索里的当前关键词搜索视频，逐个检查作者。近 60 天发布过已核验的原创抽奖活动，就会加入活动发布UP主名单。</span>
+                    </span>
+                  </div>
                 </div>
                 <p class="caption" id="publisher-source-status" role="status"></p>
                 <ul id="publisher-source-list"></ul>

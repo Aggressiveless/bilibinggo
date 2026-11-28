@@ -348,10 +348,12 @@ def run_action(
     progress = on_progress or _noop_progress
     log_lines: list[str] = []
     _raise_if_cancelled(cancel_event)
-    if action == "refresh_publishers":
+    if action in {"refresh_publishers", "preset_publishers"}:
         from web.app import app
 
-        result = app.state.cluster.refresh_publishers(progress, cancel_event)
+        cluster = app.state.cluster
+        result = (cluster.refresh_publishers(progress, cancel_event) if action == "refresh_publishers"
+                  else cluster.preset_publishers(params["keywords"], progress, cancel_event))
         return {"ok": True, "message": result.pop("message"), "result": result}
 
     if action.startswith("control_"):

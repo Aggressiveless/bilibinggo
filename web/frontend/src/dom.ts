@@ -277,6 +277,7 @@ export const LOGIN_REQUIRED_ACTIONS = new Set([
   "refresh_source",
   "refresh_watch",
   "refresh_publishers",
+  "preset_publishers",
   "refresh_status",
   "participate",
   "participate_sequential",
@@ -288,6 +289,7 @@ export const LLM_REQUIRED_ACTIONS = new Set([
   "refresh_source",
   "refresh_watch",
   "refresh_publishers",
+  "preset_publishers",
   "participate",
   "participate_sequential",
 ]);

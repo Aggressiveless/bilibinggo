@@ -37,3 +37,10 @@ export function truncateText(text, maxLen = 28) {
   if (value.length <= maxLen) return value;
   return `${value.slice(0, maxLen - 1)}…`;
 }
+export function searchKeywords(value: string, combined: boolean): string[] {
+  if (combined) {
+    const query = value.replace(/[,，、\s]+/g, " ").trim();
+    return query ? [query] : [];
+  }
+  return [...new Set(value.split(/[,，、\n]/).map((word) => word.trim()).filter(Boolean))];
+}

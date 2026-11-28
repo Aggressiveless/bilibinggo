@@ -19,9 +19,10 @@ from web.control_service import get_control_service
 from web.user_messages import JOB_ACTION_LABELS
 
 logger = get_logger("task_queue")
-QUEUEABLE_ACTIONS = frozenset({"participate", "participate_triple", "participate_sequential", "refresh_all", "refresh_source", "refresh_watch", "refresh_status", "refresh_publishers"})
+PUBLISHER_ACTIONS = frozenset({"refresh_publishers", "preset_publishers"})
+QUEUEABLE_ACTIONS = frozenset({"participate", "participate_triple", "participate_sequential", "refresh_all", "refresh_source", "refresh_watch", "refresh_status"}) | PUBLISHER_ACTIONS
 _WAITING = frozenset({"queued", "starting", "running"})
-_RETRYABLE_ACTIONS = frozenset({"control_discover", "refresh_all", "refresh_source", "refresh_watch", "refresh_status", "refresh_publishers"})
+_RETRYABLE_ACTIONS = frozenset({"control_discover", "refresh_all", "refresh_source", "refresh_watch", "refresh_status"}) | PUBLISHER_ACTIONS
 
 
 def _can_retry(entry):
@@ -37,6 +38,8 @@ def task_label(action, params):
     if action in {"participate_triple", "participate_sequential"}:
         return "自动顺序参与"
     label = JOB_ACTION_LABELS.get(action, action)
+    if action == "preset_publishers":
+        return label + " · " + "、".join(params["keywords"])
     target = params.get("dynamic_id") or params.get("source_id")
     return f"{label} · {target}" if target else label
 
@@ -113,7 +116,7 @@ class TaskQueue:
                       and (not self.pause_reason or item.get("run_while_paused"))), None)
         if not entry:
             return
-        if entry["action"] == "refresh_publishers":
+        if entry["action"] in PUBLISHER_ACTIONS:
             from web.app import app
 
             cluster = getattr(app.state, "cluster", None)
@@ -171,8 +174,9 @@ class TaskQueue:
         entry = {"id": uuid.uuid4().hex, "created_at": utc_now(), "action": action, "label": task_label(action, params),
                  "params": params, "state": "queued", "message": "等待前一个任务结束", "job_id": None, "control_job_id": None}
         with self.lock:
-            if action == "refresh_publishers":
-                existing = next((item for item in self.entries if item["action"] == action and item["state"] in _WAITING), None)
+            if action in PUBLISHER_ACTIONS:
+                existing = next((item for item in self.entries if item["action"] == action
+                                 and item["state"] in _WAITING and item["params"] == params), None)
                 if existing:
                     return deepcopy(existing)
             if action == "participate":
@@ -187,7 +191,7 @@ class TaskQueue:
                         return deepcopy(waiting)
             self.entries.append(entry)
             self._save()
-            if action == "refresh_publishers" and not self.pause_reason:
+            if action in PUBLISHER_ACTIONS and not self.pause_reason:
                 self.runner.pause_round_participation()
             self._advance()
             self._ensure_worker()
@@ -195,7 +199,7 @@ class TaskQueue:
 
     def publisher_waiting(self):
         with self.lock:
-            return any(entry["action"] == "refresh_publishers" and entry["state"] in _WAITING
+            return any(entry["action"] in PUBLISHER_ACTIONS and entry["state"] in _WAITING
                        and (not self.pause_reason or entry.get("run_while_paused")) for entry in self.entries)
 
     def snapshot(self):

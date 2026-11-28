@@ -30,7 +30,7 @@ from web.cluster_protocol import (Activity, Analysis, DetectionPageRequest, Exch
 from web.cluster_protocol import Change, PublisherFinding, Task
 from web import publisher_sources
 from web.cluster_store import ClusterError, ClusterStore
-from web.cluster_work import RetryCheck, execute
+from web.cluster_work import RetryCheck, execute, preset_publishers
 
 logger = logging.getLogger(__name__)
 SYNC_SECONDS = 30
@@ -393,12 +393,18 @@ class ClusterService:
 
     def publisher_listing(self, page):
         session = self.store.read("session") or {}
-        if session.get("role") == "member" and self.status_remote.get("publisher_sources_supported"):
+        if session.get("role") == "member" and self.status_remote.get("publisher_presets_supported"):
             return self._remote(session, "/publisher-sources", session["token"], {"page": page, "node": session["node"]})
         return self.store.publisher_listing(page)
 
     def publisher_work_busy(self):
         return self._exchange_in_flight or self._job is not None
+
+    def preset_publishers(self, keywords, progress, cancel_event):
+        from web.actions import _raise_if_cancelled
+
+        return preset_publishers(self.directory / "publisher-cache.json", keywords,
+                                 self.store.record_publishers, progress, lambda: _raise_if_cancelled(cancel_event))
 
     def refresh_publishers(self, progress, cancel_event):
         from web.actions import _raise_if_cancelled
@@ -426,7 +432,8 @@ class ClusterService:
 
             result = execute(Task(task_id=1, lease=uuid.uuid4().hex, kind="publisher", key=mid),
                              self.directory / "publisher-cache.json", lambda key: None, lambda key, fields: fields,
-                             publish=publish, watch_coverage={"dynamics": source["checked"]},
+                             publish=publish, watch_coverage={"dynamics": source["checked"] or
+                                                             int(time.time()) - publisher_sources.INACTIVE_SECONDS},
                              record_publishers=self.store.record_publishers)
             message = "检查未完成，保留名单"
             if result.outcome == "done" and result.publisher_coverage:
@@ -599,10 +606,14 @@ class ClusterService:
                           else "watch" if local.action == "refresh_watch" else "busy")
         tracking = session["role"] == "host" or self.status_remote.get("watch_tracking")
         supports_publishers = session["role"] == "host" or self.status_remote.get("publisher_sources_supported")
+        supports_presets = session["role"] == "host" or self.status_remote.get("publisher_presets_supported")
         publisher_batch = []
         if supports_publishers:
             with self.store.tx(write=False) as db:
-                publisher_batch = publisher_sources.pending(db)
+                publisher_batch = publisher_sources.pending(db, include_presets=supports_presets)
+        def publisher_evidence(preset):
+            return [PublisherFinding(**{k: row[k] for k in ("activity", "mid", "name", "published")})
+                    for row in publisher_batch if bool(row["preset"]) == preset]
         message = Exchange(node=node, after=self.store.read(cursor_key, 0), activities=batch,
                            work=not maintenance.is_set() and not self._job and local_work == "idle" and (two_stage or video_detection),
                            video_detection=video_detection if two_stage else None,
@@ -617,15 +628,16 @@ class ClusterService:
                            participation_pending=count_pending_participation() if independent else None,
                            participation_enabled=self._participation_uid(session) is not None if independent else None,
                            participation_result=participation_result if independent else None,
-                           publisher_findings=[PublisherFinding(**{k: row[k] for k in ("activity", "mid", "name", "published")})
-                                               for row in publisher_batch] if supports_publishers else None)
+                           publisher_findings=publisher_evidence(False) if supports_publishers else None,
+                           publisher_presets=publisher_evidence(True) if supports_presets else None)
         if session["role"] == "host":
             feed = self.store.exchange(message, session["token"])
         else:
             payload = message.model_dump()
             for field in ("video_history", "import_round", "watch_list", "local_work",
                           "watch_batch_capable", "watch_link_workers", "round_participation",
-                          "participation_pending", "participation_enabled", "participation_result", "publisher_findings"):
+                          "participation_pending", "participation_enabled", "participation_result", "publisher_findings",
+                          "publisher_presets"):
                 if payload[field] is None:
                     del payload[field]
             if pending_report := payload["report"]:
@@ -653,8 +665,8 @@ class ClusterService:
                 self.store.write(f"report:{node}", None)
             if publisher_batch:
                 with self.store.tx() as db:
-                    db.executemany("UPDATE publisher_evidence SET forwarded=1 WHERE rowid=?",
-                                   ((row["rowid"],) for row in publisher_batch))
+                    db.executemany("UPDATE publisher_evidence SET forwarded=1 WHERE rowid=? AND preset=?",
+                                   ((row["rowid"], row["preset"]) for row in publisher_batch))
             _import(feed.changes, session["id"])
             # After upgrading, replay the full stream once. The original v1 cursor
             # may have advanced past records it could not represent.

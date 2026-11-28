@@ -11,6 +11,7 @@ ALLOWED_JOB_ACTIONS = frozenset(
         "refresh_source",
         "refresh_watch",
         "refresh_publishers",
+        "preset_publishers",
         "refresh_status",
         "participate",
         "participate_triple",

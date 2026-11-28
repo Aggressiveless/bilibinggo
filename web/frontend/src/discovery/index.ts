@@ -4,6 +4,7 @@ import { loadActivities, loadSummary } from "../activities/index";
 import { notifyJobStartError, startPolling } from "../jobs/index";
 import { notifyTaskQueueChanged, showTaskNotice } from "../jobs/task-logs";
 import { showToast } from "../shell/toast";
+import { searchKeywords } from "../utils/text";
 
 interface DiscoveryJob {
   job_id: number;
@@ -245,13 +246,7 @@ export function bindDiscovery() {
   let shownCandidates = "";
   const selected = new Set<string>();
 
-  const keywords = () => {
-    if (keywordMatch.value === "combined") {
-      const query = input.value.replace(/[,，、\s]+/g, " ").trim();
-      return query ? [query] : [];
-    }
-    return [...new Set(input.value.split(/[,，、\n]/).map((word) => word.trim()).filter(Boolean))];
-  };
+  const keywords = () => searchKeywords(input.value, keywordMatch.value === "combined");
   const filterSettings = (): FilterSettings => ({
     coins: (filterForm.elements.namedItem("coins") as HTMLSelectElement).value,
     min_followers: Number((filterForm.elements.namedItem("min_followers") as HTMLInputElement).value),

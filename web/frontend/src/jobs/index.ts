@@ -13,7 +13,7 @@ import { switchSection } from "../shell/nav";
 import { dismissRunningToasts, showToast } from "../shell/toast";
 import { formatJobProgressDisplay, formatProgressDetail, formatProgressTitle, formatToastDetail } from "../utils/format";
 import { clearActionButtonLoading, flashActivityRows, flashSourceRow, pulseWatchSyncCard, setButtonLoading, setSourceRowUpdating } from "../utils/motion";
-import { escapeHtml, sanitizeUserText, truncateText } from "../utils/text";
+import { escapeHtml, sanitizeUserText, searchKeywords, truncateText } from "../utils/text";
 import { loadWatchUsers } from "../watch/index";
 import { notifyTaskQueueChanged, showTaskNotice } from "./task-logs";
 
@@ -1015,7 +1015,8 @@ export function updateProgressUI(job) {
       refresh_all: "同步任务",
       refresh_source: "数据源更新",
       refresh_watch: "监控扫描",
-      refresh_publishers: "活动发布UP主 · 自动更新并搜索",
+      refresh_publishers: "活动发布UP主 · 发布调查与活动搜索",
+      preset_publishers: "活动发布UP主 · 预设up主",
       login: "登录任务",
     };
     progressChip.textContent = chipMap[job.action] || "任务进行中";
@@ -1153,6 +1154,15 @@ export function bindActionButtons() {
       const params = {};
       if (button.dataset.dynamicId) params.dynamic_id = button.dataset.dynamicId;
       if (button.dataset.sourceId) params.source_id = button.dataset.sourceId;
+      if (action === "preset_publishers") {
+        const keyword = document.getElementById("discovery-keywords");
+        const mode = document.getElementById("discovery-keyword-match");
+        params.keywords = searchKeywords(keyword.value, mode.value === "combined");
+        if (!params.keywords.length) {
+          showToast("请在主动检索中填写关键词", "info");
+          return;
+        }
+      }
       if (action === "participate_sequential") {
         Object.assign(params, buildActivityFilterJobParams());
       }
@@ -1226,7 +1236,7 @@ export async function finishJobOnce(job) {
   state.lastFinishedJobKey = key;
   state.currentJob = job;
   updateJobUI(job);
-  if (job.action === "refresh_publishers") {
+  if (job.action === "refresh_publishers" || job.action === "preset_publishers") {
     window.dispatchEvent(new Event("binggo:publishers-refresh"));
   }
 

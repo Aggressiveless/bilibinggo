@@ -19,6 +19,7 @@ from src.lottery_discovery_broad import has_direct_video_entry, has_video_clue, 
 from src.sources.common import opus_link
 from src.watch_feed import DEFAULT_MAX_PAGES, SPACE_FEED_URL, extract_feed_pub_ts, extract_forward_orig_id
 from web.cluster_protocol import Activity, CollectionCoverage, PublisherCoverage, PublisherFinding, Reference, Report, Task
+from web.publisher_sources import INACTIVE_SECONDS
 
 MAX_VIDEO_REFERENCES = 16
 MAX_REFERENCE_DEPTH = 4
@@ -186,7 +187,8 @@ def _detect_video(client, key, activities):
         raise retry
 
 
-def _check_watched_author(client, mid, activities, *, publish=None, covered_through=0, publisher=False):
+def _check_watched_author(client, mid, activities, *, publish=None, covered_through=0,
+                          publisher=False, check_cancel=lambda: None):
     now = int(time.time())
     lower = covered_through or now - WATCH_LOOKBACK
     offset = ""
@@ -196,6 +198,7 @@ def _check_watched_author(client, mid, activities, *, publish=None, covered_thro
     ordered = True
     complete = False
     for _ in range(DEFAULT_MAX_PAGES):
+        check_cancel()
         data = read_data(client, SPACE_FEED_URL,
                          {"host_mid": int(mid), "offset": offset, "type": "all", "platform": "web",
                           "timezone_offset": -480, "web_location": "333.1365"},
@@ -245,6 +248,7 @@ def _check_watched_author(client, mid, activities, *, publish=None, covered_thro
         complete = False
         keys = keys[:MAX_VIDEO_REFERENCES]
     for key in keys:
+        check_cancel()
         try:
             _, matches = _dynamic(client, key, now)
         except (RetryCheck, httpx.HTTPError, BilibiliRequestError) as exc:
@@ -264,6 +268,72 @@ def _check_watched_author(client, mid, activities, *, publish=None, covered_thro
         return PublisherCoverage(lower=lower, upper=now) if lower < now else None
     if dated and complete and newest is not None and newest >= lower:
         return newest
+
+
+def preset_publishers(cache_path, keywords, record, progress, check_cancel):
+    """Search the current keyword results and verify each distinct video owner."""
+    client = WorkClient(cache_path, lambda key: None, lambda key, fields: fields)
+    checked, added = set(), set()
+    partial = 0
+    try:
+        for keyword in keywords:
+            visited = set()
+            for page in range(1, 61):
+                check_cancel()
+                data = read_data(client, d.SEARCH_URL, {"search_type": "video", "keyword": keyword,
+                                 "page": page, "page_size": 36, "order": "pubdate"},
+                                 referer="https://search.bilibili.com/", wbi=True, ttl=1800)
+                rows = [row for row in data.get("result") or [] if isinstance(row, dict)
+                        and d.BV_RE.fullmatch(str(row.get("bvid") or ""))]
+                signature = tuple(row["bvid"] for row in rows)
+                if signature in visited:
+                    partial += 1
+                    break
+                visited.add(signature)
+                for row in rows:
+                    check_cancel()
+                    mid = str(row.get("mid") or "")
+                    if not _author_ref(mid):
+                        try:
+                            video_url = f"https://www.bilibili.com/video/{row['bvid']}"
+                            video = read_data(client, d.VIDEO_URL, {"bvid": row["bvid"]}, referer=video_url)
+                            mid = str((video.get("owner") or {}).get("mid") or "")
+                        except (RetryCheck, httpx.HTTPError, BilibiliRequestError):
+                            partial += 1
+                            continue
+                    if not _author_ref(mid) or mid in checked:
+                        continue
+                    checked.add(mid)
+                    client.publisher_findings.clear()
+                    coverage = None
+                    try:
+                        coverage = _check_watched_author(
+                            client, mid, [], covered_through=int(time.time()) - INACTIVE_SECONDS,
+                            publish=lambda activities: None, publisher=True, check_cancel=check_cancel,
+                        )
+                    except (RetryCheck, httpx.HTTPError, BilibiliRequestError, d.DiscoveryModelError):
+                        pass
+                    findings = [row for row in client.publisher_findings.values() if row.mid == mid]
+                    if findings:
+                        record(findings, preset=True)
+                        added.add(mid)
+                    elif coverage is None:
+                        partial += 1
+                progress(step=len(checked), total=max(1, len(checked)), message=f"「{keyword}」第 {page} 页",
+                         log_append=f"累计检查 {len(checked)} 位，确认 {len(added)} 位有原创抽奖活动")
+                if search_page_exhausted(data, page) or not rows:
+                    break
+            else:
+                partial += 1
+    except (RetryCheck, httpx.HTTPError, BilibiliRequestError, d.DiscoveryStopped) as exc:
+        check_cancel()
+        partial += 1
+        progress(step=len(checked), total=max(1, len(checked)), message="搜索暂未完成", log_append=str(exc))
+    finally:
+        client.close()
+        client.save()
+    return {"message": f"检查 {len(checked)} 位发布者，确认 {len(added)} 位有原创抽奖活动",
+            "checked_publishers": len(checked), "matched_publishers": len(added), "source_errors": partial}
 
 
 def _collection_references(mid, covered=None):

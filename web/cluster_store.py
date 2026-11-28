@@ -136,6 +136,8 @@ class ClusterStore:
             """)
             publisher_sources.install(db)
             db.execute("BEGIN IMMEDIATE")
+            if "preset" not in {row["name"] for row in db.execute("PRAGMA table_info(publisher_evidence)")}:
+                db.execute("ALTER TABLE publisher_evidence ADD COLUMN preset INTEGER NOT NULL DEFAULT 0")
             node_columns = {row["name"] for row in db.execute("PRAGMA table_info(nodes)")}
             if "search_ready" not in node_columns:
                 db.execute("ALTER TABLE nodes ADD COLUMN search_ready INTEGER NOT NULL DEFAULT 0")
@@ -188,9 +190,9 @@ class ClusterStore:
         with self.tx() as db:
             self.put(db, key, value)
 
-    def record_publishers(self, findings):
+    def record_publishers(self, findings, *, preset=False):
         with self.tx() as db:
-            publisher_sources.record(db, findings, int(time.time()))
+            publisher_sources.record(db, findings, int(time.time()), preset=preset)
 
     def publisher_listing(self, page, *, node=None, token=""):
         with self.tx(write=False) as db:
@@ -1229,6 +1231,8 @@ class ClusterStore:
                        (body.publisher_findings is not None, body.node))
             if body.publisher_findings:
                 publisher_sources.record(db, body.publisher_findings, now)
+            if body.publisher_presets:
+                publisher_sources.record(db, body.publisher_presets, now, preset=True)
             sequence = self.get(db, "sequence", 0)
             for item in body.activities:
                 if body.unknown_activity_time or not item.closed:
@@ -1269,6 +1273,7 @@ class ClusterStore:
                 row = db.execute("SELECT checked FROM publisher_sources WHERE mid=?", (task.key,)).fetchone()
                 status["watch_coverage"] = {"dynamics": row["checked"] if row else 0}
             status["publisher_sources_supported"] = True
+            status["publisher_presets_supported"] = True
             return Feed(task=task, changes=changes, status=status)
 
     @staticmethod

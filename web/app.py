@@ -128,6 +128,7 @@ _JOB_REQUIRES_LOGIN = frozenset(
         "refresh_status",
         "refresh_watch",
         "refresh_publishers",
+        "preset_publishers",
     }
 )
 _JOB_REQUIRES_LLM = frozenset(
@@ -139,6 +140,7 @@ _JOB_REQUIRES_LLM = frozenset(
         "refresh_source",
         "refresh_watch",
         "refresh_publishers",
+        "preset_publishers",
     }
 )
 
@@ -308,6 +310,12 @@ def api_start_job(request: JobRequest, enqueue: bool = False) -> dict[str, Any]:
     if request.action in _JOB_REQUIRES_LLM:
         require_llm_ready()
     params = request.params or {}
+    if request.action == "preset_publishers":
+        words = params.get("keywords")
+        if (not isinstance(words, list) or not 1 <= len(words) <= 12
+                or any(not isinstance(word, str) or not word.strip() or len(word) > 242 for word in words)):
+            raise AppError(ErrorCode.VALIDATION_ERROR, "请在主动检索中填写有效关键词")
+        params = {"keywords": list(dict.fromkeys(word.strip() for word in words))}
     if request.action == "refresh_source":
         from web.actions import DS_HANDLER_BY_ID
 
@@ -318,7 +326,7 @@ def api_start_job(request: JobRequest, enqueue: bool = False) -> dict[str, Any]:
         dynamic_id = str(params.get("dynamic_id") or "").strip()
         if not is_valid_dynamic_id(dynamic_id):
             raise AppError(ErrorCode.VALIDATION_ERROR, "活动 ID 无效")
-    if (enqueue or request.action == "refresh_publishers") and request.action in QUEUEABLE_ACTIONS:
+    if (enqueue or request.action in {"refresh_publishers", "preset_publishers"}) and request.action in QUEUEABLE_ACTIONS:
         entry = get_task_queue().submit(request.action, params)
         current = runner.resolve_job_status(entry["job_id"]) if entry["job_id"] else runner.get_status()
         return {"ok": True, "job": current.to_dict(), "queue_entry": entry}
