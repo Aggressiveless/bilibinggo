@@ -50,7 +50,7 @@ class WorkClient(d.DiscoveryClient):
             return cached
         fields = super().extract(text, source=source, followers=followers, context=context)
         if not fields.get("model_assessment"):
-            raise RetryCheck("模型未返回有效判定", reason="model")
+            raise RetryCheck("模型未返回有效判定", reason="model_schema")
         return self.put_analysis(key, fields)
 
 
@@ -387,7 +387,8 @@ def execute(task: Task, cache_path: Path, get_analysis, put_analysis, *, two_sta
         elif task.kind == "publisher":
             result["activities"] = activities = []
             result["publisher_coverage"] = _check_watched_author(
-                client, task.key, activities, covered_through=(watch_coverage or {}).get("dynamics", 0), publisher=True,
+                client, task.key, activities, publish=publish,
+                covered_through=(watch_coverage or {}).get("dynamics", 0), publisher=True,
             )
         elif task.kind == "watch":
             result["activities"] = activities = []
@@ -422,8 +423,9 @@ def execute(task: Task, cache_path: Path, get_analysis, put_analysis, *, two_sta
             client.cache.get("paused_until", 0) - time.time()))))
     except RetryCheck as exc:
         result.update(outcome="retry", reason=exc.reason)
-    except d.DiscoveryModelError:
-        result.update(outcome="retry", reason="model")
+    except d.DiscoveryModelError as exc:
+        reason = "model_schema" if isinstance(exc.__cause__, ValueError) else "model_request"
+        result.update(outcome="retry", reason=reason)
     except (httpx.HTTPError, BilibiliRequestError):
         result.update(outcome="retry", reason="network")
     except (RuntimeError, ValueError):

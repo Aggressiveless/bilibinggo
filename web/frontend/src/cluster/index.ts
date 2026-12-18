@@ -24,7 +24,7 @@ type SearchTask = {
   keyword: string; order: "pubdate" | "totalrank"; queued: QueuedPage[];
 };
 type VideoTask = { key: string; state: "pending" | "leased"; node: string | null };
-type Assignment = { watch_nodes: string[] | null; collection_nodes: string[] | null };
+type Assignment = { publisher_nodes: string[] | null; watch_nodes: string[] | null; collection_nodes: string[] | null };
 type RoundImport = { round: number; node: string | null; pending: number; done: number; skipped: number; participating?: boolean };
 type ClusterEvent = {
   id: number;
@@ -96,7 +96,7 @@ let watchTotal: number | undefined;
 let dispatchSignature = "";
 let dispatchRows = "";
 let dispatchDirty = false;
-const assignmentFields = ["watch_nodes", "collection_nodes"] as const;
+const assignmentFields = ["watch_nodes", "publisher_nodes", "collection_nodes"] as const;
 const eventPanels: Array<(snapshot: Status) => void> = [];
 const eventTime = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
@@ -317,7 +317,7 @@ function assignmentNodes(snapshot: Status) {
 
 function readAssignments() {
   const fields = new FormData(byId<HTMLFormElement>("dispatch-form"));
-  return { watch_nodes: fields.getAll("watch_nodes").map(String),
+  return { publisher_nodes: fields.getAll("publisher_nodes").map(String), watch_nodes: fields.getAll("watch_nodes").map(String),
     collection_nodes: fields.getAll("collection_nodes").map(String) };
 }
 
@@ -334,7 +334,7 @@ function updateDispatchControls(snapshot: Status) {
   set("watch-start", repeating ? "停止追踪轮转" : tracking ? "追踪进行中" : "开始追踪");
   byId<HTMLButtonElement>("dispatch-save").disabled = busy || !dispatchDirty;
   byId<HTMLButtonElement>("watch-start").disabled = busy || (!repeating &&
-    (tracking || dispatchDirty || chosen.watch_nodes.length === 0 || watchTotal === 0));
+    (tracking || dispatchDirty || (chosen.watch_nodes.length === 0 || watchTotal === 0) && chosen.publisher_nodes.length === 0));
   const waitingForCollection = batch?.collection_pending && !nodes.some(node => node.online && node.work === 2 &&
     node.watch_batch && (!batch.strict || chosen.watch_nodes.includes(node.id)));
   const references = batch?.references || {};
@@ -380,7 +380,7 @@ function renderDispatch(snapshot: Status) {
         checkbox.name = kind;
         checkbox.value = node.id;
         checkbox.checked = draft[kind] === null || draft[kind].includes(node.id);
-        checkbox.setAttribute("aria-label", node.name + (kind === "watch_nodes" ? " 追踪 UP 主" : " 主动搜集"));
+        checkbox.setAttribute("aria-label", node.name + (kind === "watch_nodes" ? " 整理 UP 主" : kind === "publisher_nodes" ? " 发布 UP 主" : " 主动搜集"));
         label.appendChild(checkbox);
         cell.appendChild(label);
         row.appendChild(cell);

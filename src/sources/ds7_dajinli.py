@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from src.sources.catalog import ORGANIZERS
 from src.bilibili_client import BilibiliClient
 from src.sources.common import (
     CheckResult,
@@ -15,7 +16,7 @@ from src.sources.common import (
 from src.state_store import DATA_DIR, get_last_container, get_last_cv_id
 
 SOURCE_ID = "DS-7"
-MID = 226257459
+MID = ORGANIZERS[SOURCE_ID][0]
 OUTPUT_PATH = DATA_DIR / "output" / "ds7_latest.json"
 
 

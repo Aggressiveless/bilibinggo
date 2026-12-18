@@ -739,7 +739,7 @@ def test_watch_shares_reference_results_and_keeps_pending_links_across_batches(t
     for feed in leases:
         coverage = feed.status["watch_coverage"]
         assert coverage["dynamics"] == published + 80
-        assert ("collection" in coverage) == (not unreadable)
+        assert coverage["collection"]["published_at"] == published  # Failed references survive independently.
     assert _exchange(store, member, work=True, **ready).task is None
     _exchange(store, host, **ready)
     assert [row["failed_refs"] for row in store.tracked_users(1)["items"]] == ([1, 1] if unreadable else [0, 0])

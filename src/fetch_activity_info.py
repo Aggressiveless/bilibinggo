@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Callable
 
 from src.bilibili_client import BilibiliClient
-from src.dead_links import DynamicDeletedError, is_dynamic_deleted, purge_dynamic_ids
+from src.lottery_api import ActivityDetailUnavailable
+from src.dead_links import DynamicDeletedError, is_dynamic_deleted
 from src.activity_store import (
     ACTIVITIES_OUTPUT_PATH,
+    record_page_check,
     load_activities,
     load_payload,
     replace_all_activities,
@@ -208,14 +210,17 @@ def _enrich_one(
         try:
             with BilibiliClient() as client:
                 if is_dynamic_deleted(client, dynamic_id):
-                    purge_dynamic_ids([dynamic_id])
-                    raise DynamicDeletedError(dynamic_id)
-                return enrich_activity(
+                    if record_page_check(dynamic_id, readable=False, missing=True) >= 3:
+                        raise DynamicDeletedError(dynamic_id)
+                    raise ActivityDetailUnavailable("活动疑似失效，等待下次复核")
+                result = enrich_activity(
                     client,
                     dynamic_id=dynamic_id,
                     lottery_type=lottery_type,
                     participation=participation,
                 )
+                record_page_check(dynamic_id, readable=True)
+                return result
         except DynamicDeletedError:
             raise
         except Exception as exc:

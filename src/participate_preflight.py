@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from src.activity_store import record_page_check
+from src.lottery_api import probe_dynamic_detail_api
 from src.bilibili_client import BilibiliClient
 from src.fetch_activity_info import ENRICHED_OUTPUT_PATH
 from src.lottery_api import (
@@ -61,7 +63,22 @@ def _sync_live_fields(
     dynamic_id = str(item.get("dynamic_id") or "")
     detail = fetch_dynamic_detail(client, dynamic_id)
     if not detail:
-        raise ActivityPreflightRejected("无法打开活动链接，请稍后重试")
+        probe_item, code, message = probe_dynamic_detail_api(client, dynamic_id, retries=0)
+        if probe_item:
+            record_page_check(dynamic_id, readable=True)
+            raise ActivityPreflightRejected("活动页面已恢复，等待重新读取抽奖信息")
+        missing = code in {-404, 404, 4101152} or (
+            code not in {None, 0, -101, -403, -412, -352, -509, 429}
+            and any(marker in message for marker in ("动态不存在", "动态已被删除", "动态已删除", "内容已失效"))
+        )
+        count = record_page_check(dynamic_id, readable=False, missing=missing,
+                                  account_only=code == 4101152 or not missing)
+        if count >= 3:
+            raise ActivityPreflightRejected("活动页面已连续三次确认失效，已从活动列表删除")
+        if missing:
+            raise ActivityPreflightRejected(f"活动页面失效（{count}/3），稍后复核")
+        raise ActivityPreflightRejected("活动详情暂不可读，15 分钟后重试")
+    record_page_check(dynamic_id, readable=True)
     if is_upower_dynamic(detail):
         raise ActivityPreflightRejected("充电专属抽奖，不参与")
 

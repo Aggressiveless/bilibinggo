@@ -274,6 +274,47 @@ function bindCollectionViews() {
   });
 }
 
+let clusterSourceRows = new Map();
+let clusterSourcesNext = 0;
+let clusterSourcesPending = false;
+
+async function refreshClusterSourceRows() {
+  if (clusterSourcesPending || Date.now() < clusterSourcesNext) return;
+  clusterSourcesPending = true;
+  clusterSourcesNext = Date.now() + 30000;
+  try {
+    const status = await fetchJSON("/api/cluster/status");
+    if (!status.connected || !status.status?.watch_tracking) {
+      clusterSourceRows.clear();
+      return;
+    }
+    const rows = new Map();
+    const wanted = new Set(Array.from(sourceGrid.querySelectorAll("[data-cluster-mid]"), line => line.dataset.clusterMid));
+    for (let page = 1; ; page++) {
+      const result = await fetchJSON(`/api/cluster/tracked-users?page=${page}`, {
+        headers: { "X-Binggo-Dashboard": "1" },
+      });
+      for (const row of result.items) rows.set(row.mid, row);
+      if (page >= result.pages || [...wanted].every(mid => rows.has(mid))) break;
+    }
+    clusterSourceRows = rows;
+  } catch {
+    clusterSourceRows.clear();
+  } finally {
+    clusterSourcesPending = false;
+    for (const line of sourceGrid.querySelectorAll("[data-cluster-mid]")) {
+      line.textContent = clusterSourceText(line.dataset.clusterMid);
+    }
+  }
+}
+
+function clusterSourceText(mid) {
+  const row = clusterSourceRows.get(mid);
+  if (!row) return "";
+  const states = { pending: "待检查", leased: "检查中", checking: "核验线索", done: "完成", failed: "部分失败" };
+  return `集群追踪 · ${states[row.state] || "等待轮转"} · 最近结算 ${formatUnixTimestamp(row.checked)} · 命中 ${row.hits || 0} · 失败线索 ${row.failed_refs || 0}`;
+}
+
 export function renderSources(sources) {
   sourceGrid.innerHTML = (sources || [])
     .map((source, index) => {
@@ -284,6 +325,7 @@ export function renderSources(sources) {
       if (source.container_url) {
         links.push(`<a class="source-link" href="${escapeHtml(source.container_url)}" target="_blank" rel="noopener">当前合集</a>`);
       }
+      const mid = String(source.space_url || "").match(/space\.bilibili\.com\/(\d+)/)?.[1] || "";
       const statusClass = source.updated ? "fresh" : "cached";
       const statusText = source.updated ? "本次有更新" : "使用缓存";
       return `
@@ -303,11 +345,13 @@ export function renderSources(sources) {
             </div>
           </div>
           <p class="source-row-meta"><span class="source-link-count">${source.link_count}</span> 条链接 · ${escapeHtml(source.title || "暂无标题")}</p>
-          <p class="source-row-time">最近检查：${escapeHtml(source.checked_at_text || "尚未更新")}</p>
+          <p class="source-row-time">本机检查：${escapeHtml(source.checked_at_text || "尚未更新")}</p>
+          <p class="source-row-time" data-cluster-mid="${escapeHtml(mid)}">${escapeHtml(clusterSourceText(mid))}</p>
           <div class="source-links">${links.join("") || '<span class="caption">暂无外链</span>'}</div>
         </div>
       </article>`;
     })
     .join("");
+  void refreshClusterSourceRows();
   bindActionButtons();
 }

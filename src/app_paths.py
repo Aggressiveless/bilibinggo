@@ -7,7 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
-__version__ = "6.1.4.12"
+__version__ = "6.1.4.22"
 
 
 def is_frozen() -> bool:

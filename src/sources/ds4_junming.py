@@ -4,6 +4,7 @@ import re
 import time
 from pathlib import Path
 
+from src.sources.catalog import ORGANIZERS
 from src.bilibili_client import BilibiliClient
 from src.sources.common import (
     CheckResult,
@@ -15,7 +16,7 @@ from src.sources.common import (
 from src.state_store import DATA_DIR, get_last_container
 
 SOURCE_ID = "DS-4"
-MID = 126038161
+MID = ORGANIZERS[SOURCE_ID][0]
 OUTPUT_PATH = DATA_DIR / "output" / "ds4_latest.json"
 
 EXCLUDE_LINK_TEXT_RE = re.compile(r"抽奖黑幕|曝光|弹幕视频网|QQ群|大会员")

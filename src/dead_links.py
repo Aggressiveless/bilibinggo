@@ -44,6 +44,8 @@ def is_dynamic_detail_permanently_gone(
         return False
     if code == 0:
         return True
+    if code in {-101, -403, -412, -352, -509, 429}:
+        return False
     if code in (-404, 404):
         return True
     lowered = (message or "").lower()

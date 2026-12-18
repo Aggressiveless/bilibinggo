@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.activity_status import resolve_activity_status
-from src.activity_store import load_payload
+from src.activity_store import blocked_activity_ids, load_payload
 from src.db.snapshots import load_ds_check_dict, load_watch_sync_dict
 from src.draw_reminder import matches_draw_window_filter
 from src.lottery_classifier import PARTICIPATABLE_TYPES, is_charging_lottery_activity
@@ -11,40 +11,14 @@ from src.lottery_time import confirmed_lottery_time_unix, format_timestamp, is_a
 from src.participation_log import load_action_entries_for_uid
 from src.participation_store import ParticipationRecord, load_participations
 from src.sources.common import is_valid_dynamic_id
-from src.state_store import DATA_DIR, get_last_pipeline_persisted
+from src.state_store import get_last_pipeline_persisted
 
-from src.watch_sync import OUTPUT_PATH as WATCH_OUTPUT_PATH
+from src.source_outputs import SOURCE_OUTPUTS
+from src.sources.catalog import ORGANIZERS
 
-DS_OUTPUTS = {
-    "DS-1": DATA_DIR / "output" / "ds1_latest.json",
-    "DS-2": DATA_DIR / "output" / "ds2_latest.json",
-    "DS-3": DATA_DIR / "output" / "ds3_latest.json",
-    "DS-4": DATA_DIR / "output" / "ds4_latest.json",
-    "DS-5": DATA_DIR / "output" / "ds5_latest.json",
-    "DS-6": DATA_DIR / "output" / "ds6_latest.json",
-    "DS-7": DATA_DIR / "output" / "ds7_latest.json",
-    "WATCH": WATCH_OUTPUT_PATH,
-}
-SOURCE_LABELS = {
-    "DS-1": "哔哩抽奖小助理",
-    "DS-2": "番茄薯条喵",
-    "DS-3": "你的抽奖工具人",
-    "DS-4": "J君名",
-    "DS-5": "互动抽奖娘",
-    "DS-6": "糯米是个背包",
-    "DS-7": "大锦鲤",
-    "WATCH": "监控用户",
-}
-SOURCE_SPACE_URLS = {
-    "DS-1": "https://space.bilibili.com/885439/upload/video",
-    "DS-2": "https://space.bilibili.com/3546836235193146/upload/opus",
-    "DS-3": "https://space.bilibili.com/100680137/upload/opus",
-    "DS-4": "https://space.bilibili.com/126038161/upload/opus",
-    "DS-5": "https://space.bilibili.com/3546776042736296/upload/opus",
-    "DS-6": "https://space.bilibili.com/492426375/upload/opus",
-    "DS-7": "https://space.bilibili.com/226257459/upload/opus",
-    "WATCH": "",
-}
+DS_OUTPUTS = dict(SOURCE_OUTPUTS)
+SOURCE_LABELS = {key: row[1] for key, row in ORGANIZERS.items()} | {"WATCH": "监控用户"}
+SOURCE_SPACE_URLS = {key: row[2] for key, row in ORGANIZERS.items()} | {"WATCH": ""}
 
 
 def collection_source_for_mid(mid: str) -> str | None:
@@ -363,7 +337,7 @@ def _pick_triple_from_rows(
     limit: int | None = PARTICIPATE_TRIPLE_LIMIT,
 ) -> list[dict[str, Any]]:
     targets: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    seen_ids = blocked_activity_ids()
     for row in rows:
         if str(row.get("activity_status") or "") != "未参加":
             continue
@@ -433,13 +407,14 @@ def summarize_sequential_participate_targets(**filters) -> dict[str, Any]:
 
 def count_pending_participation() -> int:
     participations = load_participations()
+    blocked = blocked_activity_ids()
     pending = set()
     for item in _load_activities_payload().get("activities") or []:
         if not _participatable_stored(item) or item.get("lottery_type") not in PARTICIPATABLE_TYPES:
             continue
         key = str(item.get("dynamic_id") or "").strip()
         status = _resolve_activity_status(item, participations.get(key))
-        if is_valid_dynamic_id(key) and status == "未参加" and _can_participate(item, status):
+        if key not in blocked and is_valid_dynamic_id(key) and status == "未参加" and _can_participate(item, status):
             pending.add(key)
     return len(pending)
 

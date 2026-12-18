@@ -37,6 +37,7 @@ JOB_LABEL = {"search": "检索", "video": "视频检查", "watch_ref": "合集�
              "article": "专栏检查", "short": "短链展开", "author": "发布者检查", "watch": "追踪 UP 主",
              "publisher": "活动发布UP主检查"}
 RETRY_LABEL = {"platform": "平台内容暂不可读", "model": "模型未返回有效结果",
+               "model_request": "模型请求失败", "model_schema": "模型返回格式或判定字段无效",
                "network": "网络请求失败", "analysis_busy": "其它节点正在分析同一内容",
                "worker": "工作节点处理失败", "source_response": "B 站内容接口未返回可用数据",
                "dynamic_detail": "关联动态详情不可读取", "dynamic_body": "关联动态缺少可核验正文"}
@@ -145,6 +146,9 @@ class ClusterStore:
                 db.execute("ALTER TABLE nodes ADD COLUMN watch_batch INTEGER NOT NULL DEFAULT 0")
             if "publisher_capable" not in node_columns:
                 db.execute("ALTER TABLE nodes ADD COLUMN publisher_capable INTEGER NOT NULL DEFAULT 0")
+            plan = self.get(db, "work_assignments")
+            if plan and "publisher_nodes" not in plan:
+                self.put(db, "work_assignments", {**plan, "publisher_nodes": plan["watch_nodes"]})
             self._migrate_round(db)
             if (self.get(db, "session") or {}).get("role") == "host" and self.get(db, "collection_paused") is None:
                 self.put(db, "collection_paused", self.get(db, "paused", False))
@@ -272,7 +276,12 @@ class ClusterStore:
         db.execute("DELETE FROM cluster_events WHERE id<=?", (insert.lastrowid - EVENT_RETENTION,))
 
     @staticmethod
-    def _job_label(job):
+    def _job_label(job, db=None):
+        if db is not None and job["kind"] in {"watch", "publisher"}:
+            table = "watch_sources" if job["kind"] == "watch" else "publisher_sources"
+            row = db.execute(f"SELECT min(name) FROM {table} WHERE mid=? AND name!=mid AND name!=''", (job["key"],)).fetchone()
+            if row and row[0]:
+                return f"{JOB_LABEL[job['kind']]} {row[0]}（{job['key']}）"
         if job["kind"] == "search":
             params = json.loads(job["params"])
             order = "发布时间" if params["order"] == "pubdate" else "综合排序"
@@ -365,7 +374,7 @@ class ClusterStore:
             db.execute("DELETE FROM watch_sources WHERE node=?", (node,))
             db.execute("UPDATE jobs SET until=0 WHERE node=? AND state='leased'", (node,))
             for setting, fields in (("dispatch", ("search_nodes", "video_nodes")), ("watch_batch", ("nodes",)),
-                                    ("work_assignments", ("collection_nodes", "watch_nodes"))):
+                                    ("work_assignments", ("collection_nodes", "watch_nodes", "publisher_nodes"))):
                 current = self.get(db, setting)
                 if current:
                     for field in fields:
@@ -508,7 +517,7 @@ class ClusterStore:
         if failed and job["kind"] == "watch_ref" and remember_watch_failure:
             self._save_watch_ref(db, json.loads(job["params"]), now)
         result = "已达到重试上限" if failed else f"{delay} 秒后可重试" if delay else "已重新排队"
-        self._event(db, now, f"{self._job_label(job)}：{reason}，{result}",
+        self._event(db, now, f"{self._job_label(job, db)}：{reason}，{result}",
                     node=job["node"], level="error" if failed else "warning")
 
     def _publish_findings(self, db, job, node, activities, now):
@@ -583,13 +592,14 @@ class ClusterStore:
                    ("failed" if failed else "done", job["id"]))
         db.execute("""INSERT INTO watch_checks VALUES(?,?,?) ON CONFLICT(mid) DO UPDATE SET
                       checked=excluded.checked,hits=excluded.hits""", (job["key"], now, hits))
-        if not failed and (collection := json.loads(job["params"]).get("collection_coverage")):
+        params = json.loads(job["params"])
+        if not params.get("collection_load_failed") and (collection := params.get("collection_coverage")):
             key = f"watch_coverage:{job['key']}"
             coverage = self.get(db, key, {})
             if collection["published_at"] >= coverage.get("collection", {}).get("published_at", 0):
                 self.put(db, key, {**coverage, "collection": collection})
         message = "部分线索核验失败" if failed else "完成"
-        self._event(db, now, f"{self._job_label(job)}{message}，核验 {hits} 项开放活动",
+        self._event(db, now, f"{self._job_label(job, db)}{message}，核验 {hits} 项开放活动",
                     node=node, level="warning" if failed else "info")
 
     def _settle_watch_collections(self, db, now):
@@ -640,7 +650,7 @@ class ClusterStore:
             db.execute("""UPDATE jobs SET state=CASE WHEN kind='video' AND key IN (SELECT id FROM checked_videos)
                           THEN 'skipped' ELSE 'pending' END,node=NULL,lease=NULL,until=0,due=? WHERE id=?""",
                        (until, job["id"]))
-            self._event(db, now, f"{self._job_label(job)}：平台限流，集群暂停领取任务 {until - now} 秒",
+            self._event(db, now, f"{self._job_label(job, db)}：平台限流，集群暂停领取任务 {until - now} 秒",
                         node=node, level="warning")
             return
         if report.outcome == "retry":
@@ -663,7 +673,7 @@ class ClusterStore:
             db.execute("UPDATE jobs SET state='done',node=NULL,lease=NULL,until=0 WHERE id=?", (job["id"],))
             db.execute("UPDATE nodes SET completed=completed+1 WHERE id=?", (node,))
             message = "检查完成" if report.publisher_coverage else "检查范围不完整，保留名单，等待下轮"
-            self._event(db, now, f"{self._job_label(job)}：{message}", node=node)
+            self._event(db, now, f"{self._job_label(job, db)}：{message}", node=node)
             return
         if kind == "watch":
             params = json.loads(job["params"])
@@ -735,7 +745,7 @@ class ClusterStore:
                    (round_id, node, int(kind == "search"), new_videos, int(kind == "video"), open_activities))
         if report.model_calls:
             summary += f"，调用模型 {report.model_calls} 次"
-        self._event(db, now, f"{self._job_label(job)}完成：{summary}", node=node)
+        self._event(db, now, f"{self._job_label(job, db)}完成：{summary}", node=node)
 
     @staticmethod
     def _video_count(db, round_id):
@@ -868,7 +878,9 @@ class ClusterStore:
         if not ready_to_claim or db.execute("SELECT 1 FROM jobs WHERE node=? AND state='leased'", (body.node,)).fetchone():
             return preview, False
         plan = self.get(db, "work_assignments") or {}
-        pools = (plan.get("collection_nodes"), plan.get("watch_nodes"))
+        pools = [plan.get("collection_nodes"), plan.get("watch_nodes")]
+        if "publisher_nodes" in plan:
+            pools.append(plan["publisher_nodes"])
         for other, in db.execute("""SELECT node FROM node_participation WHERE offer>0
             UNION SELECT w.node FROM node_local_work w JOIN nodes n ON n.id=w.node
             WHERE w.state='participating' AND n.seen>?""", (now - ONLINE_SECONDS,)):
@@ -1015,13 +1027,21 @@ class ClusterStore:
         if watch_ready and video_detection:
             job, modern = self._watch_job(db, node, now)
             batch = self.get(db, "watch_batch") or {}
-            if (job is None and (batch.get("nodes") is None or node in batch["nodes"])
+            publisher_pool = (assignments or {}).get("publisher_nodes", batch.get("nodes"))
+            if (job is None and (publisher_pool is None or node in publisher_pool)
                     and db.execute("SELECT publisher_capable FROM nodes WHERE id=?", (node,)).fetchone()[0]):
                 job = db.execute("""SELECT * FROM jobs WHERE round=0 AND kind='publisher'
                     AND state='pending' AND due<=? ORDER BY id LIMIT 1""", (now,)).fetchone()
         if job is None and kind and not collection_paused and (kind != "video" or video_detection):
             pool = assignments["collection_nodes"] if assignments is not None else self._effective_pool(
                 db, dispatch.get(f"{kind}_nodes"), dispatch.get("fallback"), now, video=kind == "video")
+            if assignments and "publisher_nodes" in assignments:
+                pool = set(pool or [])
+                if not self._has_work(db, 0, "watch"):
+                    pool.update(assignments["watch_nodes"])
+                if not self._has_work(db, 0, "publisher"):
+                    pool.update(assignments["publisher_nodes"])
+                pool = sorted(pool)
             if pool is not None and node not in pool:
                 return None
             job = db.execute("""SELECT * FROM jobs WHERE round=? AND kind=? AND state='pending' AND due<=?
@@ -1040,7 +1060,7 @@ class ClusterStore:
         lease = uuid.uuid4().hex
         db.execute("UPDATE jobs SET state='leased',node=?,lease=?,until=?,attempts=attempts+1 WHERE id=?",
                    (node, lease, now + LEASE_SECONDS, job["id"]))
-        self._event(db, now, f"开始{self._job_label(job)}（第 {job['attempts'] + 1} 次）", node=node)
+        self._event(db, now, f"开始{self._job_label(job, db)}（第 {job['attempts'] + 1} 次）", node=node)
         if job["kind"] == "watch_ref":
             return Task(task_id=job["id"], lease=lease, kind=params["reference_kind"], key=params["target"],
                         depth=params["depth"])
@@ -1064,12 +1084,17 @@ class ClusterStore:
         with self.tx() as db:
             if (self.get(db, "session") or {}).get("role") != "host":
                 raise ClusterError("只有主节点可以设置节点分工")
-            plan = {key: list(dict.fromkeys(nodes)) for key, nodes in body.model_dump().items()}
-            self._require_dispatch_nodes(db, plan["collection_nodes"] + plan["watch_nodes"])
+            plan = {key: list(dict.fromkeys(nodes)) for key, nodes in body.model_dump(exclude_none=True).items()}
+            previous = self.get(db, "work_assignments") or {}
+            if "publisher_nodes" not in plan and "publisher_nodes" in previous:
+                plan["publisher_nodes"] = previous["publisher_nodes"]
+            self._require_dispatch_nodes(db, plan["collection_nodes"] + plan["watch_nodes"] + plan.get("publisher_nodes", []))
             self.put(db, "work_assignments", plan)
             batch = self.get(db, "watch_batch")
-            if batch:
+            if batch and (plan["watch_nodes"] or not self._has_work(db, 0, "watch")):
                 self.put(db, "watch_batch", {**batch, "nodes": plan["watch_nodes"], "strict": True})
+            if plan.get("publisher_nodes") == []:
+                db.execute("UPDATE jobs SET state='skipped' WHERE round=0 AND kind='publisher' AND state='pending'")
             self._event(db, int(time.time()),
                         f"已保存节点分工，{len(plan['collection_nodes'])} 台主动搜集，{len(plan['watch_nodes'])} 台追踪")
 
@@ -1126,19 +1151,19 @@ class ClusterStore:
 
     def _tick_watch(self, db, now):
         batch = self.get(db, "watch_batch")
-        if not batch or self._has_work(db, 0, "watch"):
+        plan = self.get(db, "work_assignments") or {}
+        split = "publisher_nodes" in plan
+        if not batch or (not split and self._has_work(db, 0, "watch")):
             return
         if self.get(db, "publisher_batch") != batch["id"]:
+            pool = plan.get("publisher_nodes", batch["nodes"])
+            sources = publisher_sources.active(db, due=now) if pool != [] else []
+            db.executemany("INSERT INTO jobs(round,kind,key,params) VALUES(0,'publisher',?,?)",
+                           ((source["mid"], _dump({"batch": batch["id"]})) for source in sources))
             self.put(db, "publisher_batch", batch["id"])
-            candidates = db.execute("SELECT id FROM nodes WHERE publisher_capable=1 AND work=2 AND seen>?",
-                                    (now - ONLINE_SECONDS,))
-            if any(batch["nodes"] is None or row["id"] in batch["nodes"] for row in candidates):
-                sources = publisher_sources.active(db, due=now)
-                db.executemany("INSERT INTO jobs(round,kind,key,params) VALUES(0,'publisher',?,?)",
-                               ((source["mid"], _dump({"batch": batch["id"]})) for source in sources))
-                if sources:
-                    self.put(db, "publisher_batch_started", now)
-                    self._event(db, now, f"活动整理UP主与监控检查结束，开始检查 {len(sources)} 位活动发布UP主")
+            if sources:
+                self.put(db, "publisher_batch_started", now)
+                self._event(db, now, f"已安排 {len(sources)} 位活动发布 UP 主检查，等待支持发布者检测的节点领取")
         if self._has_work(db, 0, "publisher"):
             if now - self.get(db, "publisher_batch_started", now) >= 3600:
                 skipped = db.execute("UPDATE jobs SET state='skipped' WHERE round=0 AND kind='publisher' AND state='pending'")
@@ -1146,22 +1171,30 @@ class ClusterStore:
                     self._event(db, now, f"{skipped.rowcount} 项发布者检查未在本批开始，将在后续轮次重试", level="warning")
             if self._has_work(db, 0, "publisher"):
                 return
+        if self._has_work(db, 0, "watch"):
+            return
         if self.get(db, "watch_finished") != batch["id"]:
             self.put(db, "watch_finished", batch["id"])
+            if split:
+                self.put(db, "route_search_round", self.get(db, "round", 0) + 1)
+                self._event(db, now, "来源检查结束，路线节点转入全平台活动检索")
             self._event(db, now, "本轮追踪结束")
             self._queue_participation(db)
             if self.get(db, "watch_repeating", False):
                 self.put(db, "watch_next", max(now, batch.get("started", now) + WATCH_ROUND_INTERVAL))
         if not self.get(db, "watch_repeating", False) or self.get(db, "watch_next", 0) > now:
             return
-        if batch["nodes"] == [] or not db.execute("""SELECT 1 FROM watch_sources UNION ALL
+        if split and not self.get(db, "collection_paused", False) and self.get(db, "round", 0) <= self.get(db, "route_search_round", -1):
+            return
+        next_nodes = plan.get("watch_nodes", batch["nodes"])
+        if (next_nodes == [] and not plan.get("publisher_nodes")) or not db.execute("""SELECT 1 FROM watch_sources UNION ALL
             SELECT 1 FROM publisher_sources WHERE removed=0 LIMIT 1""").fetchone():
             return
-        self._assign_watch_batch(db, batch["nodes"], strict=bool(batch.get("strict")), start_only=True)
+        self._assign_watch_batch(db, next_nodes, strict=bool(batch.get("strict")), start_only=True)
         self.put(db, "watch_next", 0)
 
     def _assign_watch_batch(self, db, nodes, *, strict, start_only=False):
-        if nodes == []:
+        if nodes == [] and not (self.get(db, "work_assignments") or {}).get("publisher_nodes"):
             raise ClusterError("请先勾选要追踪的节点")
         self._require_dispatch_nodes(db, nodes or [])
         current = self.get(db, "watch_batch") or {}
@@ -1176,7 +1209,7 @@ class ClusterStore:
             return
         if self._has_work(db, 0, "watch"):
             raise ClusterError("请等待已指派的单项追踪检查结束")
-        mids = [row[0] for row in db.execute("SELECT DISTINCT mid FROM watch_sources ORDER BY mid")]
+        mids = [row[0] for row in db.execute("SELECT DISTINCT mid FROM watch_sources ORDER BY mid")] if nodes != [] else []
         if not mids and not db.execute("SELECT 1 FROM publisher_sources WHERE removed=0 LIMIT 1").fetchone():
             raise ClusterError("集群尚无可追踪的 UP 主")
         batch = uuid.uuid4().hex
@@ -1384,7 +1417,7 @@ class ClusterStore:
             node["host"] = node["id"] == session.get("node")
             if node["participation_enabled"] is not None:
                 node["participation_enabled"] = bool(node["participation_enabled"])
-            node["task_label"] = self._job_label(node) if node["kind"] else None
+            node["task_label"] = self._job_label(node, db) if node["kind"] else None
             if node["kind"] == "watch_ref":
                 node["kind"] = "watch"
                 if node["watch_name"]:
@@ -1426,6 +1459,7 @@ class ClusterStore:
             plan = {"collection_nodes": None if search_nodes is None or video_nodes is None
                     else sorted(set(search_nodes + video_nodes)),
                     "watch_nodes": batch.get("nodes") if batch else None}
+        plan = {**plan, "publisher_nodes": plan.get("publisher_nodes", plan["watch_nodes"])}
         video_queue = [dict(row) for row in db.execute("""SELECT j.key,j.state,n.name AS node FROM jobs j
                        LEFT JOIN nodes n ON n.id=j.node
                        WHERE j.round=? AND j.kind='video'
@@ -1450,7 +1484,7 @@ class ClusterStore:
                 "local_events": local_events,
                 "conversion": {"checked": results[0], "matched": results[1]},
                 "local_conversion": {"checked": results[2], "matched": results[3]},
-                "detected_open": catalog[1], "retry_detail": True, "unknown_activity_time": True,
+                "detected_open": catalog[1], "retry_detail": True, "model_retry_detail": True, "unknown_activity_time": True,
                 "now": now, "phase": phase, "next_round": self.get(db, "next_round", 0),
                 "paused": self.get(db, "paused", False), "cooldown_until": self.get(db, "cooldown_until", 0),
                 "sequence": self.get(db, "sequence", 0),

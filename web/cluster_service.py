@@ -2,6 +2,7 @@
 """Persistent Binggo participant and coordinator lifecycle."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import secrets
@@ -15,6 +16,7 @@ import httpx
 
 from src.activity_store import activity_file_lock, append_activities, load_activities, update_activity
 from src.bilibili_auth import get_login_uid
+from src.bilibili_client import _load_cookie_string
 from src.llm_settings import is_llm_ready
 from src.lottery_classifier import PARTICIPATABLE_TYPES
 from src.lottery_time import confirmed_lottery_time_unix
@@ -129,6 +131,7 @@ class ClusterService:
         self.last_sync = 0
         self._thread = None
         self._job = None
+        self._member_scan = None
         self._task = None
         self._exchange_in_flight = False
 
@@ -142,7 +145,7 @@ class ClusterService:
 
     def drain_for_update(self):
         with self.lock:
-            if self._job is not None:
+            if self._job is not None or self._member_scan is not None:
                 self.wake.set()
                 return False
             self.stop()
@@ -150,7 +153,7 @@ class ClusterService:
 
     def update_busy(self):
         with self.lock:
-            return self._job is not None
+            return self._job is not None or self._member_scan is not None
 
     def _remote(self, session, path, token, payload):
         headers = {"Authorization": "Bearer " + token}
@@ -241,6 +244,14 @@ class ClusterService:
         role = config.get("role")
         connected = bool(self.last_sync and self.last_sync > time.time() - 30)
         status = self.store.status() if role == "host" else self.status_remote if role else {}
+        if role == "member" and status:
+            with self.store.tx(write=False) as db:
+                events = [dict(row) for row in db.execute(
+                    "SELECT * FROM cluster_events WHERE node=? ORDER BY id DESC LIMIT 6", (config.get("node"),))]
+            if events:
+                status = dict(status)
+                for key in ("events", "local_events"):
+                    status[key] = sorted([*status.get(key, []), *events], key=lambda e: e["at"], reverse=True)[:80]
         return {"role": role, "address": config.get("address"), "node": config.get("node"), "node_name": config.get("name"),
                 "connected": connected if role else False, "error": self.error if role else "",
                 "last_sync": self.last_sync if role else 0,
@@ -249,7 +260,13 @@ class ClusterService:
                 "round_participation_enabled": self._participation_uid(config) is not None if role else False,
                 "status": status}
 
+    @staticmethod
+    def _login_revision():
+        return hashlib.sha256((_load_cookie_string() or "").encode()).hexdigest()
+
     def _participation_uid(self, session):
+        if self.store.read("participation_auth_block") == self._login_revision():
+            return None
         uid = get_login_uid()
         return uid if uid and uid == self.store.read(f"round_opt_in:{session['id']}") else None
 
@@ -274,6 +291,13 @@ class ClusterService:
             if job.state == "running":
                 return "running", None
             result = job.result or {}
+            if (job.state == "error" and re.search(r"code\s*=\s*-101\b", str(getattr(job, "message", "")))
+                    and progress.get("login_revision") == self._login_revision()):
+                with self.store.tx() as db:
+                    if self.store.get(db, "participation_auth_block") != progress["login_revision"]:
+                        self.store.put(db, "participation_auth_block", progress["login_revision"])
+                        self.store._event(db, int(time.time()), "账号登录失效，轮间参与暂停，重新登录后恢复",
+                                          node=session["node"], name=session["name"], level="warning")
             if result.get("round_paused"):
                 from web.task_queue import get_task_queue
 
@@ -289,7 +313,7 @@ class ClusterService:
                     self.store.write(key, {"round": round_id, "job": None})
                     resumed = runner.try_start("participate_sequential",
                         {"from_auto": True, "_cluster_account": uid, "_round_handled": handled}, source="auto")
-                    self.store.write(key, {"round": round_id, "job": resumed, "uid": uid, "handled": handled,
+                    self.store.write(key, {"round": round_id, "job": resumed, "uid": uid, "login_revision": self._login_revision(), "handled": handled,
                                            "joined": progress.get("joined", 0) + result.get("joined", 0),
                                            "skipped": progress.get("skipped", 0) + result.get("skipped", 0)}
                                      if resumed is not None else progress)
@@ -308,7 +332,7 @@ class ClusterService:
             self.status_remote.get("round_import") or {}).get("participating")
         from web.task_queue import get_task_queue
 
-        if (not granted or self.status_remote.get("paused") or self._job
+        if (not granted or self.status_remote.get("paused") or self._job or self._member_scan is not None
                 or not self.last_sync or time.time() - self.last_sync > 20
                 or runner.is_running() or get_task_queue().publisher_waiting()):
             return "ready", None
@@ -320,7 +344,7 @@ class ClusterService:
             self.store.write(key, {"round": round_id, "job": None})
             job = runner.try_start("participate_sequential", {"from_auto": True, "_cluster_account": uid},
                                    source="auto")
-            self.store.write(key, {"round": round_id, "job": job, "uid": uid} if job is not None else progress)
+            self.store.write(key, {"round": round_id, "job": job, "uid": uid, "login_revision": self._login_revision()} if job is not None else progress)
         return ("running" if job is not None else "ready"), None
 
     def _supports_unknown_time(self, session):
@@ -398,13 +422,60 @@ class ClusterService:
         return self.store.publisher_listing(page)
 
     def publisher_work_busy(self):
-        return self._exchange_in_flight or self._job is not None
+        return self._exchange_in_flight or self._job is not None or self._member_scan is not None
 
     def preset_publishers(self, keywords, progress, cancel_event):
         from web.actions import _raise_if_cancelled
 
         return preset_publishers(self.directory / "publisher-cache.json", keywords,
                                  self.store.record_publishers, progress, lambda: _raise_if_cancelled(cancel_event))
+
+    def _scan_local_publisher(self, source, publish):
+        return execute(Task(task_id=1, lease=uuid.uuid4().hex, kind="publisher", key=source["mid"]),
+                       self.directory / "publisher-cache.json", lambda key: None, lambda key, fields: fields,
+                       publish=publish, watch_coverage={"dynamics": source["checked"] or
+                                                       int(time.time()) - publisher_sources.INACTIVE_SECONDS},
+                       record_publishers=self.store.record_publishers)
+
+    def _member_publisher_turn(self, session, pool):
+        # Older coordinators can import activities but cannot lease publisher jobs.
+        status = self.status_remote
+        batch = status.get("watch_batch") or {}
+        node = session["node"]
+        if (not batch.get("id") or not status.get("watch_repeating") or status.get("paused")
+                or (batch.get("nodes") is not None and node not in batch["nodes"])
+                or status.get("cooldown_until", 0) > time.time() or self.stop_event.is_set()):
+            return
+        now = int(time.time())
+        turn_key = "member_publisher_turn:" + session["id"]
+        with self.store.tx() as db:
+            turn = self.store.get(db, turn_key, {})
+            if turn.get("batch") == batch["id"] or turn.get("retry_at", 0) > now:
+                return
+            sources = publisher_sources.active(db, due=now)
+            if not sources:
+                return
+            # Rotate even after partial scans, so one unreadable account cannot starve others.
+            source = next((s for s in sorted(sources, key=lambda s: s["mid"])
+                           if s["mid"] > turn.get("mid", "")), min(sources, key=lambda s: s["mid"]))
+            self.store.put(db, turn_key, {"batch": batch["id"], "mid": source["mid"]})
+        def scan():
+            name = f"{source['name']}（{source['mid']}）"
+            logger.info("轮间开始检查活动发布 UP 主 %s", name)
+            def publish(items):
+                _import([Change(seq=0, activity=item) for item in items], "")
+            result = self._scan_local_publisher(source, publish)
+            with self.store.tx() as db:
+                if result.publisher_coverage:
+                    self.store.complete_publisher(db, source["mid"], result.publisher_coverage, int(time.time()))
+                if result.outcome == "cooldown":
+                    self.store.put(db, turn_key, {"batch": batch["id"], "mid": source["mid"],
+                                                  "retry_at": int(time.time()) + result.cooldown})
+                message = "检查完成" if result.publisher_coverage else "检查不完整，后续复核"
+                self.store._event(db, int(time.time()), f"轮间检查活动发布 UP 主 {name}：{message}",
+                                  node=node, name=session["name"])
+            logger.info("轮间检查活动发布 UP 主 %s：%s", name, message)
+        self._member_scan = pool.submit(scan)
 
     def refresh_publishers(self, progress, cancel_event):
         from web.actions import _raise_if_cancelled
@@ -430,11 +501,7 @@ class ClusterService:
                 hits.update(item.dynamic_id for item in activities if not item.closed)
                 _import([Change(seq=0, activity=item) for item in activities], "")
 
-            result = execute(Task(task_id=1, lease=uuid.uuid4().hex, kind="publisher", key=mid),
-                             self.directory / "publisher-cache.json", lambda key: None, lambda key, fields: fields,
-                             publish=publish, watch_coverage={"dynamics": source["checked"] or
-                                                             int(time.time()) - publisher_sources.INACTIVE_SECONDS},
-                             record_publishers=self.store.record_publishers)
+            result = self._scan_local_publisher(source, publish)
             message = "检查未完成，保留名单"
             if result.outcome == "done" and result.publisher_coverage:
                 with self.store.tx() as db:
@@ -593,6 +660,9 @@ class ClusterService:
         watch_link_workers = session["role"] == "host" or bool(self.status_remote.get("watch_link_workers"))
         participation_support = session["role"] == "host" or self.status_remote.get("round_participation_supported")
         publisher_waiting = get_task_queue().publisher_waiting()
+        if self._member_scan is not None and self._member_scan.done():
+            finished, self._member_scan = self._member_scan, None
+            finished.result()
         if publisher_waiting:
             runner.pause_round_participation()
         round_participation, participation_result = self._round_participation(session, import_round, runner) if (
@@ -614,6 +684,12 @@ class ClusterService:
         def publisher_evidence(preset):
             return [PublisherFinding(**{k: row[k] for k in ("activity", "mid", "name", "published")})
                     for row in publisher_batch if bool(row["preset"]) == preset]
+        if (session["role"] == "member" and not supports_publishers and video_detection
+                and self._member_scan is None and self._job is None and local_work == "idle"
+                and not import_round and self.last_sync > time.time() - 20):
+            self._member_publisher_turn(session, pool)
+        if self._member_scan is not None:
+            local_work = "busy"
         message = Exchange(node=node, after=self.store.read(cursor_key, 0), activities=batch,
                            work=not maintenance.is_set() and not self._job and local_work == "idle" and (two_stage or video_detection),
                            video_detection=video_detection if two_stage else None,
@@ -647,6 +723,9 @@ class ClusterService:
                 if not self.status_remote.get("discovery_coverage"):
                     for field in ("search_dates", "search_exhausted", "watch_through", "watch_collection"):
                         pending_report.pop(field, None)
+                if (pending_report.get("reason") in {"model_request", "model_schema"}
+                        and not self.status_remote.get("model_retry_detail")):
+                    pending_report["reason"] = "model"
                 if "events" not in self.status_remote:
                     pending_report.pop("reason", None)
                 elif (not self.status_remote.get("retry_detail") and

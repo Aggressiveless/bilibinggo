@@ -35,7 +35,7 @@ def digest(file: Path) -> str:
 def inputs():
     command = ["git", "ls-files", "-z", "--", "src", "web", "mcp", "packaging/linux", "config"]
     for name in subprocess.check_output(command, cwd=ROOT).decode().split("\0"):
-        if not name or name.startswith("web/frontend/") or (name.startswith("config/") and name not in CONFIG):
+        if not name or name.startswith(("web/frontend/", "web/static/backup_pre_frontend/")) or (name.startswith("config/") and name not in CONFIG):
             continue
         yield name
 

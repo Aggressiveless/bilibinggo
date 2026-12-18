@@ -223,7 +223,7 @@ class DiscoveryClient(BilibiliClient):
         request = json.dumps({"来源类型": source, "发布者粉丝数": followers, "来源说明": context[:240], "正文": text}, ensure_ascii=False)
         key = "model-v3:" + hashlib.sha256(request.encode()).hexdigest()
         cached = self.entries.get(key)
-        if cached and cached["expires"] > time.time():
+        if cached and cached["expires"] > time.time() and cached["value"].get("model_assessment"):
             self.llm_cache_hits += 1
             return cached["value"]
         self.llm_requests += 1
@@ -246,7 +246,8 @@ class DiscoveryClient(BilibiliClient):
             fields["model_confidence"] = confidence
         if isinstance(summary, str) and summary.strip():
             fields["rules_summary"] = redact_text(" ".join(summary.split()))[:240]
-        self.entries[key] = {"expires": time.time() + 86400, "value": fields}
+        if fields.get("model_assessment"):
+            self.entries[key] = {"expires": time.time() + 86400, "value": fields}
         return fields
 
 

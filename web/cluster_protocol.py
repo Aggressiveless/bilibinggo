@@ -130,7 +130,7 @@ class Report(Lease):
     publisher_latest: PublisherFinding | None = None
     cooldown: int = Field(default=900, ge=900, le=86400)
     model_calls: int = Field(default=0, ge=0, le=128)
-    reason: Literal["platform", "model", "network", "analysis_busy", "worker",
+    reason: Literal["platform", "model", "model_request", "model_schema", "network", "analysis_busy", "worker",
                     "source_response", "dynamic_detail", "dynamic_body"] | None = None
 
 
@@ -179,6 +179,7 @@ class DispatchSettings(Payload):
 class WorkAssignments(Payload):
     collection_nodes: list[NodeId] = Field(max_length=32)
     watch_nodes: list[NodeId] = Field(max_length=32)
+    publisher_nodes: list[NodeId] | None = Field(default=None, max_length=32)
 
 
 class NodeName(Payload):

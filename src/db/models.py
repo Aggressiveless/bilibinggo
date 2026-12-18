@@ -50,6 +50,15 @@ class LlmUsageRate(SQLModel, table=True):
     output_rate: str
 
 
+class ActivityPageCheck(SQLModel, table=True):
+    __tablename__ = "activity_page_checks"
+
+    dynamic_id: str = Field(primary_key=True)
+    scope: str = Field(primary_key=True, default="global")
+    missing: int = 0
+    retry_at: int = 0
+
+
 class ActivityRow(SQLModel, table=True):
     __tablename__ = "activities"
     __table_args__ = (

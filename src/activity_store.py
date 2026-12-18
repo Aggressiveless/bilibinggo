@@ -7,8 +7,9 @@ from typing import Any
 from sqlalchemy import delete, func
 from sqlmodel import col, select
 
+from src.bilibili_auth import get_login_uid
 from src.db.activity_codec import activity_dict_to_row, row_to_activity_dict
-from src.db.models import ActivityRow
+from src.db.models import ActivityPageCheck, ActivityRow
 from src.db.session import session_scope
 from src.lottery_classifier import is_charging_lottery_activity
 from src.lottery_time import resolve_effective_lottery_time_unix
@@ -83,13 +84,60 @@ def _normalize_ended_by_time(item: dict, *, now: int | None = None) -> bool:
 
 def _list_activity_dicts(session) -> list[dict]:
     rows = session.exec(select(ActivityRow).order_by(col(ActivityRow.dynamic_id))).all()
-    return [row_to_activity_dict(row) for row in rows]
+    hidden = _hidden_pages(session)
+    return [row_to_activity_dict(row) for row in rows if row.dynamic_id not in hidden]
+
+
+def blocked_activity_ids() -> set[str]:
+    with session_scope() as session:
+        return set(session.exec(select(ActivityPageCheck.dynamic_id).where(
+            col(ActivityPageCheck.scope).in_(["global", str(get_login_uid())]),
+            (ActivityPageCheck.retry_at > int(time.time())) | (ActivityPageCheck.missing >= 3)
+        )).all())
+
+
+def record_page_check(dynamic_id: str, *, readable: bool, missing: bool = False, account_only: bool = False) -> int:
+    now = int(time.time())
+    with _activity_lock, session_scope() as session:
+        uid = str(get_login_uid())
+        scope = uid if account_only else "global"
+        if readable:
+            session.exec(delete(ActivityPageCheck).where(ActivityPageCheck.dynamic_id == dynamic_id,
+                         col(ActivityPageCheck.scope).in_(["global", uid]), ActivityPageCheck.missing < 3))
+            return 0
+        check = session.get(ActivityPageCheck, (dynamic_id, scope))
+        if check is None:
+            check = ActivityPageCheck(dynamic_id=dynamic_id, scope=scope)
+            session.add(check)
+        if check.retry_at > now or check.missing >= 3:
+            return check.missing
+        check.missing += int(missing)
+        check.retry_at = now + (300 if missing else 900)
+        if check.missing >= 3:
+            from src.app_logging import get_logger
+            if scope == "global":
+                session.exec(delete(ActivityRow).where(ActivityRow.dynamic_id == dynamic_id))
+            get_logger("activities").info("活动 %s 三次确认页面失效，已从%s活动列表移除",
+                                          dynamic_id, "本实例" if scope == "global" else "当前账号")
+
+        return check.missing
+
+
+def _hidden_pages(session) -> set[str]:
+    return set(session.exec(select(ActivityPageCheck.dynamic_id).where(
+        ActivityPageCheck.scope == str(get_login_uid()), ActivityPageCheck.missing >= 3)).all())
+
+
+def _deleted_pages(session) -> set[str]:
+    return set(session.exec(select(ActivityPageCheck.dynamic_id).where(
+        ActivityPageCheck.scope == "global", ActivityPageCheck.missing >= 3)).all())
 
 
 def _upsert_activities(session, items: list[dict], *, updated_at: int) -> None:
+    deleted = _deleted_pages(session)
     for item in items:
         dynamic_id = str(item.get("dynamic_id") or "").strip()
-        if not dynamic_id:
+        if not dynamic_id or dynamic_id in deleted:
             continue
         row = activity_dict_to_row(item, updated_at=updated_at)
         existing = session.get(ActivityRow, dynamic_id)
@@ -105,7 +153,7 @@ def _upsert_activities(session, items: list[dict], *, updated_at: int) -> None:
 def _replace_all_unlocked(activities: list[dict]) -> None:
     now = int(time.time())
     with session_scope() as session:
-        session.exec(delete(ActivityRow))
+        session.exec(delete(ActivityRow).where(col(ActivityRow.dynamic_id).not_in(_hidden_pages(session))))
         session.flush()
         _upsert_activities(session, activities, updated_at=now)
 
@@ -134,7 +182,8 @@ def _load_payload_unlocked() -> dict[str, Any]:
     with session_scope() as session:
         rows = session.exec(select(ActivityRow).order_by(col(ActivityRow.dynamic_id))).all()
         max_updated = max((int(row.updated_at or 0) for row in rows), default=0)
-        activities = [row_to_activity_dict(row) for row in rows]
+        hidden = _hidden_pages(session)
+        activities = [row_to_activity_dict(row) for row in rows if row.dynamic_id not in hidden]
         changed_items: list[dict] = []
         for item in activities:
             if _normalize_ended_by_time(item):
@@ -179,7 +228,7 @@ def append_activities(new_items: list[dict]) -> int:
         return 0
     with _activity_lock:
         with session_scope() as session:
-            existing_ids = set(session.exec(select(ActivityRow.dynamic_id)).all())
+            existing_ids = set(session.exec(select(ActivityRow.dynamic_id)).all()) | _deleted_pages(session)
             to_add: list[dict] = []
             for item in new_items:
                 dynamic_id = str(item.get("dynamic_id") or "").strip()
