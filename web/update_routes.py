@@ -57,7 +57,7 @@ def _release(api):
     return release
 
 
-def _plan_from_release(current, release, *, server):
+def _plan_from_release(current, release, *, server, check_only=False):
     tag = str(release.get("tag_name", ""))
     merged = combined_version(tag)
     assets = {a["name"]: a for a in release.get("assets", []) if isinstance(a, dict) and "name" in a}
@@ -69,7 +69,7 @@ def _plan_from_release(current, release, *, server):
               "release_tag": tag, "release_url": f"https://github.com/{REPO}/releases/tag/{tag}"}
     if server and version != merged:
         result["available"] = False
-    if result["available"]:
+    if result["available"] and not check_only:
         prefix = f"https://github.com/{REPO}/releases/download/{tag}/"
         archive = f"Binggo-{version}-ubuntu.tar.gz" if server else ASSET_NAME
         checksum_name = archive + ".sha256" if archive + ".sha256" in assets else "SHA256SUMS.txt"
@@ -84,7 +84,9 @@ def _plan_from_release(current, release, *, server):
     return result
 
 
-def release_plan(current: str, *, server: bool = False) -> dict:
+def release_plan(current: str, *, server: bool = False, check_only: bool = False) -> dict:
+    if server and check_only:
+        return _plan_from_release(current, _release(RELEASE_API), server=True, check_only=True)
     if not server:
         return _plan_from_release(current, _release(RELEASE_API), server=False)
     result = {"current": current, "latest": current, "available": False, "notes": "",

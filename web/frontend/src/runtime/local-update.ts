@@ -29,7 +29,9 @@ export function bindLocalUpdates() {
   if (!document.getElementById("apply-local-update")) return;
   let reading = false, acting = false, snapshot: Snapshot | undefined;
   let logSignature = "";
-  let seenFinish = "";
+  const finishKey = "binggo-update-last-seen";
+  let seenFinish = sessionStorage.getItem(finishKey) || "";
+  let seenStart = "";
 
   function openLogs() { switchSection("logs"); el("local-update-history").scrollIntoView({ behavior: "smooth", block: "start" }); }
   function render(data: Snapshot) {
@@ -62,9 +64,20 @@ export function bindLocalUpdates() {
       item.textContent = `${done ? "✓" : key === update.phase ? "●" : "○"} ${label}`;
       list.append(item);
     });
+    const serverUpdate = data.mode === "server" && !update.demo;
+    if (serverUpdate && active && seenStart !== update.id) {
+      seenStart = update.id;
+      showToast("现在更新中，别急呀~", "info", "", [], { background: "update-running" });
+    }
     if (update.finished && seenFinish !== update.id) {
       seenFinish = update.id;
-      showToast(update.message, update.phase === "success" ? "success" : "info", "已记录到本机更新日志，可点击下方“查看本机日志”。");
+      sessionStorage.setItem(finishKey, seenFinish);
+      if (serverUpdate && update.phase === "success") {
+        showToast("更新完成啦！快看看更新了什么新功能吧~", "info", `当前版本为：${data.current}`,
+          [], { background: "update-success" });
+      } else {
+        showToast(update.message, update.phase === "success" ? "success" : "info", "已记录到本机更新日志，可点击下方“查看本机日志”。");
+      }
     }
   }
 
@@ -141,8 +154,10 @@ export function bindLocalUpdates() {
           await checkForUpdates(button);
           return;
         }
-        const { message } = await check();
-        showToast(message, "info");
+        const result = await post<{ ok: boolean; current: string; latest: string; message?: string }>("check");
+        if (!result.ok) throw new Error(result.message || "暂时无法检查发行库版本");
+        showToast(`当前版本号为：${result.current}`, "info",
+          result.current === result.latest ? "当前已经是最新版本啦~" : `最新版本为:${result.latest}`);
       } finally {
         button.disabled = false;
       }
@@ -153,7 +168,14 @@ export function bindLocalUpdates() {
     btn("apply-local-update").textContent = "检查中…";
     try {
       const { plan, message } = await check();
-      if (!plan.available) { showToast(message, "info"); return; }
+      if (!plan.available) {
+        if (plan.mode === "server" && plan.current === plan.latest && plan.sources?.fork.tag && !plan.sources.fork.detail) {
+          showToast("当前已为最新版本", "info", "", [], { background: "update-success" });
+        } else {
+          showToast(message, "info");
+        }
+        return;
+      }
       if (!plan.supported) { showToast(plan.reason, "info"); return; }
       const server = plan.mode === "server";
       let token = "";

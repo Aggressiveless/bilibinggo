@@ -13,11 +13,12 @@ export const TOAST_META = {
   running: { title: "执行中", icon: "…" },
 };
 
-export function showToast(message, type = "info", detail = "", actions = []) {
+export function showToast(message, type = "info", detail = "", actions = [], { background = "" } = {}) {
   if (!toastStack || !message) return;
   const meta = TOAST_META[type] || TOAST_META.info;
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
+  if (background) toast.dataset.background = background;
   const actionHtml = actions.length
     ? `<div class="toast-actions">${actions
         .map(

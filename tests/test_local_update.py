@@ -225,3 +225,15 @@ def test_waiting_update_can_cancel_without_shutdown(tmp_path, monkeypatch):
     assert read_json(root / "status.json")["phase"] == "cancelled"
     assert (target / worker.EXE).read_text() == "old"
     assert not maintenance.is_set()
+
+
+def test_server_version_check_uses_release_version_without_validating_download(monkeypatch):
+    release = {"tag_name": "v6.1.4.21", "assets": [{"name": "Binggo-6.1.4.22-ubuntu.tar.gz"}]}
+    monkeypatch.setattr(routes, "_release", lambda url: release)
+    plan = routes.release_plan("6.1.4.12", server=True, check_only=True)
+    assert plan["latest"] == "6.1.4.22"
+    assert plan["available"]
+    assert "archive" not in plan
+    same = routes.release_plan("6.1.4.22", server=True, check_only=True)
+    assert same["current"] == same["latest"]
+    assert not same["available"]

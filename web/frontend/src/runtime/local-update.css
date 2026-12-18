@@ -17,3 +17,11 @@
 .local-update-history details { border-top: 1px solid var(--line, #e8dcd1); padding: 12px 0; }
 .local-update-history summary { cursor: pointer; font-size: 13px; line-height: 1.8; }
 .local-update-history pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.9; padding: 12px; }
+
+.toast.toast-info[data-background="update-success"] {
+  background: #245c3a;
+}
+
+.toast.toast-info[data-background="update-running"] {
+  background: #a94c11;
+}

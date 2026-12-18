@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Query
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse
@@ -371,17 +372,15 @@ def api_updates_check() -> dict[str, Any]:
         from src.version_info import get_version
         from web.update_routes import release_plan
 
-        plan = release_plan(get_version(), server=True)
-        fork = plan["sources"]["fork"]
-        if plan["available"]:
-            message = f"发现合并版 {plan['latest']}"
-        elif plan["upstream_pending"]:
-            message = "上游有更新，待合并并发布本站部署包"
-        else:
-            message = fork.get("detail") or plan["sources"]["upstream"].get("detail") or "已安装当前合并版"
-        return {"ok": bool(fork.get("tag")), "current": plan["current"], "latest": plan["latest"],
+        current = get_version()
+        try:
+            plan = release_plan(current, server=True, check_only=True)
+        except (httpx.HTTPError, ValueError):
+            return {"ok": False, "current": current, "latest": current, "update_available": False,
+                    "message": "暂时无法读取发行库版本", "platform": "linux"}
+        return {"ok": True, "current": current, "latest": plan["latest"],
                 "update_available": plan["available"], "release_url": plan["release_url"],
-                "download_url": plan.get("archive"), "message": message, "platform": "linux"}
+                "message": f"发行库最新版本为 {plan['latest']}", "platform": "linux"}
     return check_for_updates().to_dict()
 
 
